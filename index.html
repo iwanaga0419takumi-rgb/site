@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CHONTO First Crack Detector</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#101214;--card:#191d20;--line:#30363b;--text:#f4f6f7;--muted:#9aa4aa;
+  --good:#6bd58c;--warn:#f0bf62;--hot:#ff786f;--accent:#8fc7ff;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.wrap{max-width:860px;margin:auto;padding:18px}
+h1{font-size:22px;margin:0 0 5px}
+.sub{font-size:13px;color:var(--muted);line-height:1.55;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.metric{border:1px solid var(--line);border-radius:12px;padding:10px;background:#15191b}
+.metric .k{font-size:11px;color:var(--muted);margin-bottom:4px}
+.metric .v{font-size:22px;font-variant-numeric:tabular-nums}
+.state{font-size:22px;font-weight:700;margin:2px 0 5px}
+.state.wait{color:var(--muted)} .state.early{color:var(--warn)} .state.fc{color:var(--hot)}
+.controls{display:flex;flex-wrap:wrap;gap:8px}
+button,.filelabel,select{border:1px solid #41484d;border-radius:11px;background:#262b2e;color:#fff;padding:10px 12px;font-size:14px}
+button,.filelabel{font-weight:650;cursor:pointer}
+button.primary{background:#f3f5f6;color:#111}
+input[type=file]{display:none}
+label.smalllabel{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+.microw{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px}
+.row{display:grid;grid-template-columns:150px 1fr 65px;gap:10px;align-items:center;margin:12px 0}
+input[type=range]{width:100%}
+.value{text-align:right;font-variant-numeric:tabular-nums;font-size:13px}
+.status,.help{font-size:12px;line-height:1.55;color:var(--muted)}
+.bar{height:12px;border-radius:99px;background:#0c0e0f;overflow:hidden;border:1px solid #2e3438}
+.fill{height:100%;width:0%;background:var(--accent);transition:width .08s linear}
+.fill.hot{background:var(--hot)}
+canvas{width:100%;height:140px;background:#0d1012;border-radius:12px;display:block}
+audio{width:100%;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:7px 5px;border-bottom:1px solid #2b3135;font-variant-numeric:tabular-nums}
+th{color:var(--muted);font-weight:500}
+.badge{display:inline-block;border:1px solid #465059;border-radius:99px;padding:3px 8px;font-size:11px;color:#cbd3d8}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--hot);margin-right:5px}
+#flash{height:5px;border-radius:5px;background:#252b2f;margin-top:8px}
+#flash.on{background:var(--hot)}
+@media(max-width:650px){
+ .grid{grid-template-columns:repeat(2,1fr)}
+ .row{grid-template-columns:1fr 65px}.row label{grid-column:1/-1}
+ .microw{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>CHONTO First Crack Detector <span class="badge">v2.0</span></h1>
+  <div class="sub">
+    音を「きれいにする」のではなく、1ハゼらしい瞬間音を機械判定します。
+    高域の急な立ち上がり・広帯域性・スペクトル変化・非周期性を組み合わせます。
+  </div>
+
+  <div class="card">
+    <div id="state" class="state wait">待機中</div>
+    <div id="stateDetail" class="status">マイクまたは録音ファイルを開始してください。</div>
+    <div id="flash"></div>
+    <div class="grid" style="margin-top:12px">
+      <div class="metric"><div class="k">経過時間</div><div class="v" id="timeV">00:00.0</div></div>
+      <div class="metric"><div class="k">候補 / 10秒</div><div class="v" id="count10">0</div></div>
+      <div class="metric"><div class="k">Crack / min</div><div class="v" id="rate60">0</div></div>
+      <div class="metric"><div class="k">FC 信頼度</div><div class="v" id="confidence">0%</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="controls">
+      <button id="micBtn" class="primary">🎙 マイク開始</button>
+      <button id="stopBtn">■ 停止</button>
+      <label class="filelabel">🎵 録音ファイルで試す<input id="fileInput" type="file" accept="audio/*"></label>
+      <button id="relearnBtn">🧠 機械音を10秒再学習</button>
+      <button id="armBtn" class="primary">🎯 FC監視開始</button>
+      <button id="manualBtn">✋ 手動FCマーク</button>
+      <button id="resetBtn">↺ 判定リセット</button>
+    </div>
+
+    <div class="microw">
+      <div>
+        <label class="smalllabel" for="micSelect">入力マイク</label>
+        <select id="micSelect"><option value="">自動選択</option></select>
+      </div>
+      <button id="refreshMicBtn">マイク一覧更新</button>
+    </div>
+    <div id="activeMic" class="status" style="margin-top:8px">使用中のマイク：未開始</div>
+    <audio id="player" controls hidden></audio>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:8px">
+      <b>1ハゼらしさ</b><span id="scoreText" class="badge">0 / 100</span>
+    </div>
+    <div class="bar"><div id="scoreFill" class="fill"></div></div>
+    <div class="grid" style="margin-top:12px">
+      <div class="metric"><div class="k">高域ジャンプ</div><div class="v" id="hfZ">0.0</div></div>
+      <div class="metric"><div class="k">Spectral flux</div><div class="v" id="fluxZ">0.0</div></div>
+      <div class="metric"><div class="k">広帯域性</div><div class="v" id="flatV">0.000</div></div>
+      <div class="metric"><div class="k">周期性</div><div class="v" id="periodV">—</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <b>リアルタイム高域スペクトラム</b>
+    <div class="help">7–22 kHzを表示。赤い縦線の代わりに、瞬間的な広帯域変化を数値判定しています。</div>
+    <canvas id="spectrum" width="1200" height="240"></canvas>
+  </div>
+
+  <div class="card">
+    <b>判定設定</b>
+    <div class="row">
+      <label for="sens">感度</label>
+      <input id="sens" type="range" min="0" max="100" step="1" value="95">
+      <div class="value" id="sensV">95%</div>
+    </div>
+    <div class="row">
+      <label for="fcCount">FC確定の候補数 / 10秒</label>
+      <input id="fcCount" type="range" min="2" max="10" step="1" value="2">
+      <div class="value" id="fcCountV">2</div>
+    </div>
+    <div class="help">
+      初期値は今回の新しい録音位置を想定しています。単純な音量だけではなく、
+      ①7–22 kHzの増加、②スペクトルの急変、③広い周波数へ同時に出ること、
+      ④候補音が機械のように等間隔すぎないこと、を使います。
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+      <b>検出ログ</b>
+      <button id="csvBtn">CSV保存</button>
+    </div>
+    <div class="help" id="baselineStatus" style="margin:8px 0">背景音：未学習</div>
+    <div style="max-height:260px;overflow:auto">
+      <table>
+        <thead><tr><th>時刻</th><th>種類</th><th>Score</th><th>HF z</th><th>Flux z</th><th>Flatness</th></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="help">
+      <b>使い方：</b>マイク開始後は機械音を学習し続けます。1ハゼの1〜2分前になったら「FC監視開始」を押してください。
+      そこから直前の機械音を10秒再学習し、瞬間音の判別を開始します。
+      今回の録音では手動FC 9:11を検証基準として調整していますが、これはまだ研究用の試作判定です。
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const $ = id => document.getElementById(id);
+let ctx=null, source=null, stream=null, playerSource=null, silentGain=null, analyser=null;
+let raf=0, running=false, sourceMode='none', startPerf=0;
+let freqData, timeData, prevAmp=null, freqs=null;
+let events=[], fcLatched=false, fcTime=null, manualFc=null, lastEventT=-99, armed=false;
+let baseline=null, learnUntil=0, baselineSamples=[];
+let lastFrameT=0, lastFeatures=null;
+
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const fmt=t=>{
+  if(!Number.isFinite(t)||t<0)t=0;
+  const m=Math.floor(t/60), s=t-m*60;
+  return String(m).padStart(2,'0')+':'+s.toFixed(1).padStart(4,'0');
+};
+const dbToAmp=db=>Math.pow(10,db/20);
+
+function nowTime(){
+  if(sourceMode==='file') return $('player').currentTime || 0;
+  if(sourceMode==='mic') return (performance.now()-startPerf)/1000;
+  return 0;
+}
+
+function makeBaseline(){
+  return {
+    n:0,
+    hf:{mean:0,m2:0}, flux:{mean:0,m2:0}, diff:{mean:0,m2:0},
+    b1:{mean:0,m2:0}, b2:{mean:0,m2:0}, b3:{mean:0,m2:0}
+  };
+}
+function statPush(st,x){
+  st.n=(st.n||0)+1;
+  const d=x-st.mean; st.mean+=d/st.n; st.m2+=d*(x-st.mean);
+}
+function statSd(st){ return Math.sqrt(Math.max((st.m2||0)/Math.max((st.n||1)-1,1),0.20)); }
+function zOf(st,x){ return (x-st.mean)/Math.max(statSd(st),0.45); }
+
+function learnFeature(f){
+  if(!baseline) baseline=makeBaseline();
+  statPush(baseline.hf,f.hfDb);
+  statPush(baseline.flux,f.logFlux);
+  statPush(baseline.diff,f.diffDb);
+  statPush(baseline.b1,f.b1);
+  statPush(baseline.b2,f.b2);
+  statPush(baseline.b3,f.b3);
+  baseline.n++;
+}
+function adaptiveUpdate(st,x,alpha=0.0012){
+  const variance=Math.max((st.m2||1)/Math.max((st.n||2)-1,1),0.25);
+  const d=x-st.mean;
+  st.mean += alpha*d;
+  const newVar=(1-alpha)*variance + alpha*d*d;
+  st.n=Math.max(st.n,1000);
+  st.m2=newVar*(st.n-1);
+}
+function adaptBaseline(f){
+  if(!baseline || baseline.n<100) return;
+  for(const [k,x] of [['hf',f.hfDb],['flux',f.logFlux],['diff',f.diffDb],['b1',f.b1],['b2',f.b2],['b3',f.b3]])
+    adaptiveUpdate(baseline[k],x);
+}
+
+async function ensureAudio(){
+  if(ctx) return;
+  ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+  analyser=ctx.createAnalyser();
+  analyser.fftSize=4096;
+  analyser.smoothingTimeConstant=0;
+  analyser.minDecibels=-110;
+  analyser.maxDecibels=-5;
+  freqData=new Float32Array(analyser.frequencyBinCount);
+  timeData=new Float32Array(analyser.fftSize);
+  freqs=new Float32Array(analyser.frequencyBinCount);
+  for(let i=0;i<freqs.length;i++) freqs[i]=i*ctx.sampleRate/analyser.fftSize;
+  silentGain=ctx.createGain();
+  silentGain.gain.value=0;
+  analyser.connect(silentGain);
+  silentGain.connect(ctx.destination);
+}
+
+function disconnectSource(){
+  try{ if(source) source.disconnect(); }catch(e){}
+  try{ if(playerSource) playerSource.disconnect(); }catch(e){}
+  if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
+  source=null;
+  if(sourceMode==='file'){
+    try{$('player').pause();}catch(e){}
+  }
+  sourceMode='none';
+}
+
+async function refreshMics(requestPermission=false){
+  try{
+    if(requestPermission){
+      const temp=await navigator.mediaDevices.getUserMedia({audio:true});
+      temp.getTracks().forEach(t=>t.stop());
+    }
+    const ds=await navigator.mediaDevices.enumerateDevices();
+    const inputs=ds.filter(d=>d.kind==='audioinput');
+    const sel=$('micSelect'), old=sel.value;
+    sel.innerHTML='<option value="">自動選択</option>';
+    inputs.forEach((d,i)=>{
+      const o=document.createElement('option');
+      o.value=d.deviceId; o.textContent=d.label||`マイク ${i+1}`;
+      sel.appendChild(o);
+    });
+    if([...sel.options].some(o=>o.value===old)) sel.value=old;
+    else{
+      const iphone=[...sel.options].find(o=>/iphone|built.?in|内蔵/i.test(o.textContent));
+      if(iphone) sel.value=iphone.value;
+    }
+  }catch(e){ console.warn(e); }
+}
+
+async function startMic(){
+  try{
+    await ensureAudio();
+    await ctx.resume();
+    disconnectSource();
+    let deviceId=$('micSelect').value;
+    const audio={
+      channelCount:1,
+      echoCancellation:false,
+      noiseSuppression:false,
+      autoGainControl:false
+    };
+    if(deviceId) audio.deviceId={exact:deviceId};
+    stream=await navigator.mediaDevices.getUserMedia({audio});
+    source=ctx.createMediaStreamSource(stream);
+    source.connect(analyser);
+    sourceMode='mic';
+    startPerf=performance.now();
+    const tr=stream.getAudioTracks()[0];
+    $('activeMic').textContent='使用中のマイク：'+(tr.label||'名称取得不可');
+    await refreshMics(false);
+    resetDetection(true);
+    running=true;
+    loop();
+  }catch(e){
+    $('state').textContent='マイク開始エラー';
+    $('stateDetail').textContent=e.message;
+  }
+}
+
+async function startFile(file){
+  await ensureAudio();
+  await ctx.resume();
+  disconnectSource();
+  const p=$('player');
+  p.hidden=false;
+  p.src=URL.createObjectURL(file);
+  if(!playerSource) playerSource=ctx.createMediaElementSource(p);
+  playerSource.connect(analyser);
+  playerSource.connect(ctx.destination);
+  sourceMode='file';
+  $('activeMic').textContent='入力：録音ファイル '+file.name;
+  resetDetection(true);
+  running=true;
+  await p.play();
+  loop();
+}
+
+function resetDetection(relearn=true){
+  events=[]; fcLatched=false; fcTime=null; manualFc=null; lastEventT=-99; armed=false;
+  prevAmp=null; lastFeatures=null;
+  $('logBody').innerHTML='';
+  if(relearn) startLearning(10);
+  $('armBtn').textContent='🎯 FC監視開始';
+  renderState(0,0,false,0);
+}
+
+function startLearning(sec=10){
+  baseline=makeBaseline();
+  baselineSamples=[];
+  learnUntil=nowTime()+sec;
+  $('baselineStatus').textContent=`背景音：${sec}秒学習中…`;
+}
+
+function calcFeatures(){
+  analyser.getFloatFrequencyData(freqData);
+  analyser.getFloatTimeDomainData(timeData);
+  const nyq=ctx.sampleRate/2;
+  let sumPow=0,n=0,sumAmp=0,sumLog=0,sumFA=0,sumFF=0;
+  let bPow=[0,0,0], bN=[0,0,0];
+  let fluxNum=0, fluxDen=0;
+  const ampNow=new Float32Array(freqData.length);
+  for(let i=0;i<freqData.length;i++){
+    const f=freqs[i], db=freqData[i];
+    const a=dbToAmp(Number.isFinite(db)?db:-110);
+    ampNow[i]=a;
+    if(f>=7000 && f<=Math.min(22000,nyq-50)){
+      const p=a*a; sumPow+=p;n++;sumAmp+=a;sumLog+=Math.log(Math.max(a,1e-8));
+      sumFA+=f*a; sumFF+=a;
+      if(f<11000){bPow[0]+=p;bN[0]++}
+      else if(f<16000){bPow[1]+=p;bN[1]++}
+      else {bPow[2]+=p;bN[2]++}
+      if(prevAmp){ fluxNum+=Math.max(a-prevAmp[i],0); fluxDen+=prevAmp[i]; }
+    }
+  }
+  let ds=0;
+  for(let i=1;i<timeData.length;i++){const d=timeData[i]-timeData[i-1];ds+=d*d}
+  const diffRms=Math.sqrt(ds/Math.max(timeData.length-1,1));
+  const hfDb=10*Math.log10(sumPow/Math.max(n,1)+1e-16);
+  const bandDb=bPow.map((p,i)=>10*Math.log10(p/Math.max(bN[i],1)+1e-16));
+  const flat=Math.exp(sumLog/Math.max(n,1))/(sumAmp/Math.max(n,1)+1e-12);
+  const centroid=sumFA/(sumFF+1e-12);
+  const flux=prevAmp ? fluxNum/(fluxDen+1e-12) : 0;
+  prevAmp=ampNow;
+  return {
+    hfDb, b1:bandDb[0], b2:bandDb[1], b3:bandDb[2],
+    flat, centroid, logFlux:Math.log10(flux+1e-5),
+    diffDb:20*Math.log10(diffRms+1e-9), flux
+  };
+}
+
+function intervalCV(ts){
+  if(ts.length<4) return null;
+  const ints=[];
+  for(let i=1;i<ts.length;i++) ints.push(ts[i]-ts[i-1]);
+  const mean=ints.reduce((a,b)=>a+b,0)/ints.length;
+  if(mean<=0) return null;
+  const sd=Math.sqrt(ints.reduce((s,x)=>s+(x-mean)**2,0)/ints.length);
+  return sd/mean;
+}
+
+function scoreFeature(f){
+  if(!baseline || baseline.n<50) return {score:0,hfz:0,fluxz:0,diffz:0,broad:0,periodic:false};
+  const hfz=zOf(baseline.hf,f.hfDb);
+  const fluxz=zOf(baseline.flux,f.logFlux);
+  const diffz=zOf(baseline.diff,f.diffDb);
+  const bz=[zOf(baseline.b1,f.b1),zOf(baseline.b2,f.b2),zOf(baseline.b3,f.b3)];
+  const broad=bz.filter(z=>z>1.2).length;
+  const flatScore=clamp((f.flat-0.035)/0.075,0,1);
+  const centScore=clamp((f.centroid-8200)/3500,0,1);
+  const impulse=0.30*Math.max(fluxz,0)+0.22*Math.max(hfz,0)+0.15*Math.max(diffz,0)
+               +0.16*broad+0.50*flatScore+0.20*centScore;
+  let score=100*(1-Math.exp(-0.48*impulse));
+
+  const recent=events.filter(e=>e.kind==='auto' && nowTime()-e.t<15).map(e=>e.t);
+  const cv=intervalCV(recent);
+  const periodic=(cv!==null && recent.length>=4 && cv<0.18);
+  if(periodic) score*=0.68;
+  return {score:clamp(score,0,100),hfz,fluxz,diffz,broad,periodic,cv,bz};
+}
+
+function thresholds(){
+  const s=+$('sens').value;
+  return {
+    score:82-s*0.38,
+    hf:2.2-s*0.012,
+    flux:3.0-s*0.018,
+    flat:0.075-s*0.00035,
+    cent:9000-s*8
+  };
+}
+
+function isCandidate(f,s){
+  const th=thresholds();
+  const strongTransient=s.fluxz>th.flux && s.hfz>th.hf;
+  const broadShape=f.flat>th.flat && f.centroid>th.cent;
+  const multiBand=s.broad>=2;
+  return s.score>th.score && strongTransient && broadShape && multiBand;
+}
+
+function addEvent(t,kind,score=100,s=null,f=null){
+  if(kind==='auto' && t-lastEventT<0.075) return;
+  if(kind==='auto') lastEventT=t;
+  const e={t,kind,score,hfz:s?.hfz??'',fluxz:s?.fluxz??'',flat:f?.flat??'',centroid:f?.centroid??''};
+  events.push(e);
+  if(events.length>500) events.shift();
+  const tr=document.createElement('tr');
+  const kindText=kind==='manual'?'手動FC':'候補';
+  tr.innerHTML=`<td>${fmt(t)}</td><td>${kind==='auto'?'<span class="dot"></span>':''}${kindText}</td>
+    <td>${Math.round(score)}</td><td>${s? s.hfz.toFixed(1):'—'}</td><td>${s?s.fluxz.toFixed(1):'—'}</td>
+    <td>${f?f.flat.toFixed(3):'—'}</td>`;
+  $('logBody').prepend(tr);
+  while($('logBody').children.length>80) $('logBody').lastChild.remove();
+  $('flash').classList.add('on'); setTimeout(()=>$('flash').classList.remove('on'),90);
+}
+
+function stateFromEvents(t){
+  const auto=events.filter(e=>e.kind==='auto');
+  const e10=auto.filter(e=>t-e.t<=10 && t>=e.t);
+  const e60=auto.filter(e=>t-e.t<=60 && t>=e.t);
+  const e15=auto.filter(e=>t-e.t<=15 && t>=e.t);
+  const count10=e10.length, rate60=e60.length;
+  const avg=e10.length?e10.reduce((a,e)=>a+e.score,0)/e10.length:0;
+  const cv=intervalCV(e15.map(e=>e.t));
+  const irregular = cv===null ? 0.5 : clamp((cv-0.10)/0.50,0,1);
+  let conf=clamp((count10-1)*17 + Math.max(avg-50,0)*0.7 + irregular*18,0,100);
+  const need=+$('fcCount').value;
+  const confirmed=count10>=need && avg>=thresholds().score+4 && (cv===null || cv>0.18 || count10>=need+3);
+
+  if(armed && !fcLatched && confirmed){
+    fcLatched=true;
+    fcTime=e10[0]?.t ?? t;
+  }
+
+  return {count10,rate60,conf,cv,confirmed};
+}
+
+function renderState(t,score,periodic,conf){
+  $('timeV').textContent=fmt(t);
+  $('scoreText').textContent=Math.round(score)+' / 100';
+  $('scoreFill').style.width=clamp(score,0,100)+'%';
+  $('scoreFill').classList.toggle('hot',score>=thresholds().score);
+  const st=stateFromEvents(t);
+  $('count10').textContent=st.count10;
+  $('rate60').textContent=st.rate60;
+  $('confidence').textContent=Math.round(st.conf)+'%';
+  $('periodV').textContent=st.cv===null?'—':(st.cv<0.18?'周期的':'非周期');
+
+  const el=$('state');
+  if(fcLatched){
+    el.className='state fc'; el.textContent='FIRST CRACK 検出';
+    $('stateDetail').textContent=`推定開始 ${fmt(fcTime)} ｜ 現在 ${st.count10}候補/10秒`;
+  }else if(!armed && running){
+    el.className='state wait'; el.textContent=learnUntil>t?'背景音を学習中':'待機中（FC監視OFF）';
+    $('stateDetail').textContent=learnUntil>t?'まず機械音の基準を作っています。':'1ハゼの1〜2分前を目安に「FC監視開始」を押してください。';
+  }else if(armed && learnUntil>t){
+    el.className='state wait'; el.textContent='FC監視準備中';
+    $('stateDetail').textContent='直前の機械音を10秒学習しています。学習後に自動判定を開始します。';
+  }else if(st.count10>=1){
+    el.className='state early'; el.textContent=st.count10===1?'単発1ハゼ候補':'1ハゼ接近 / 候補音増加';
+    $('stateDetail').textContent=periodic?'候補音が等間隔です。機械音の可能性を減点中。':'非周期の瞬間音を検出しています。';
+  }else if(running){
+    el.className='state wait'; el.textContent='FC監視中';
+    $('stateDetail').textContent='1ハゼらしい瞬間音を待っています。';
+  }
+}
+
+function drawSpectrum(){
+  const c=$('spectrum'), g=c.getContext('2d');
+  const W=c.width,H=c.height;
+  g.clearRect(0,0,W,H); g.fillStyle='#0d1012'; g.fillRect(0,0,W,H);
+  if(!freqData||!freqs) return;
+  g.strokeStyle='#8fc7ff'; g.lineWidth=2; g.beginPath();
+  let started=false;
+  for(let i=0;i<freqData.length;i++){
+    const f=freqs[i]; if(f<7000||f>22000) continue;
+    const x=(f-7000)/(15000)*W;
+    const db=Number.isFinite(freqData[i])?freqData[i]:-110;
+    const y=H-clamp((db+100)/80,0,1)*H;
+    if(!started){g.moveTo(x,y);started=true}else g.lineTo(x,y);
+  }
+  g.stroke();
+  g.fillStyle='#8d989f'; g.font='20px -apple-system';
+  for(const f of [7000,10000,13000,16000,19000,22000]){
+    const x=(f-7000)/15000*W; g.fillText((f/1000)+'k',x+3,H-8);
+  }
+}
+
+function loop(ts=0){
+  if(!running) return;
+  cancelAnimationFrame(raf);
+  const t=nowTime();
+  if(sourceMode==='file' && $('player').paused && !$('player').ended){
+    raf=requestAnimationFrame(loop); return;
+  }
+  const f=calcFeatures();
+
+  if(learnUntil>t){
+    learnFeature(f);
+    const remain=Math.max(0,learnUntil-t);
+    $('baselineStatus').textContent=`背景音：学習中… 残り ${remain.toFixed(1)} 秒`;
+    renderState(t,0,false,0);
+  }else{
+    if(baseline && baseline.n<100){
+      $('baselineStatus').textContent='背景音：学習不足。10秒再学習してください。';
+    }else{
+      $('baselineStatus').textContent='背景音：学習済み（ハゼらしくない音をゆっくり自動追従）';
+    }
+    const s=scoreFeature(f);
+    $('hfZ').textContent=s.hfz.toFixed(1);
+    $('fluxZ').textContent=s.fluxz.toFixed(1);
+    $('flatV').textContent=f.flat.toFixed(3);
+
+    if(armed && isCandidate(f,s)){
+      addEvent(t,'auto',s.score,s,f);
+    }else if((!armed || s.score < thresholds().score*0.55) && !fcLatched){
+      adaptBaseline(f);
+    }
+    renderState(t,s.score,s.periodic,0);
+  }
+  drawSpectrum();
+  raf=requestAnimationFrame(loop);
+}
+
+function stopAll(){
+  running=false; cancelAnimationFrame(raf); disconnectSource();
+  $('state').className='state wait'; $('state').textContent='停止';
+  $('stateDetail').textContent='マイクまたは録音ファイルを開始してください。';
+}
+
+function exportCsv(){
+  const rows=[['time_sec','time','kind','score','hf_z','flux_z','flatness','centroid_hz']];
+  for(const e of events) rows.push([e.t.toFixed(3),fmt(e.t),e.kind,e.score,e.hfz,e.fluxz,e.flat,e.centroid]);
+  const csv=rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\n');
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download='chonto_crack_events.csv'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+
+$('micBtn').addEventListener('click',startMic);
+$('stopBtn').addEventListener('click',stopAll);
+$('refreshMicBtn').addEventListener('click',()=>refreshMics(true));
+$('fileInput').addEventListener('change',e=>{const f=e.target.files?.[0];if(f)startFile(f)});
+$('relearnBtn').addEventListener('click',()=>{ if(running) startLearning(10); });
+$('armBtn').addEventListener('click',()=>{
+  if(!running) return;
+  armed=true;
+  fcLatched=false; fcTime=null; events=events.filter(e=>e.kind==='manual');
+  lastEventT=-99;
+  startLearning(10);
+  $('armBtn').textContent='🎯 FC監視中';
+});
+$('manualBtn').addEventListener('click',()=>{
+  if(!running)return;
+  const t=nowTime(); manualFc=t; addEvent(t,'manual',100,null,null);
+});
+$('resetBtn').addEventListener('click',()=>resetDetection(true));
+$('csvBtn').addEventListener('click',exportCsv);
+$('sens').addEventListener('input',()=>{$('sensV').textContent=$('sens').value+'%'});
+$('fcCount').addEventListener('input',()=>{$('fcCountV').textContent=$('fcCount').value});
+$('player').addEventListener('seeking',()=>{ if(sourceMode==='file') resetDetection(true); });
+$('player').addEventListener('ended',()=>{running=false;$('state').textContent='ファイル終了'});
+refreshMics(false);
+})();
+</script>
+</body>
+</html>
+
